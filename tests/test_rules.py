@@ -202,3 +202,20 @@ async def test_llm_failure_is_compile_error(monkeypatch):
     monkeypatch.setattr(rules, "_call_llm", bad)
     with pytest.raises(rules.CompileError):
         await rules.compile_ruleset(ruleset(("Q", 1, True, "another unseen text")))
+
+
+async def test_model_fallback_on_overload(monkeypatch):
+    seen = []
+    good = {"rules": [{"id": "M", "when": {"all": []}, "then": {"decision": "APPROVE", "reason": "NONE"},
+                       "stop": False}]}
+
+    async def flaky(user, timeout, model=None):
+        seen.append(model)
+        if model == "gemini-flash-latest":
+            raise RuntimeError("503 Service Unavailable")
+        return json.dumps(good)
+    monkeypatch.setattr(rules, "_call_llm", flaky)
+    monkeypatch.setenv("LLM_API_KEY", "AQ.test")
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    await rules.compile_ruleset(ruleset(("M", 1, True, "fallback text unseen")))
+    assert seen == ["gemini-flash-latest", "gemini-2.5-flash"]

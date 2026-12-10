@@ -82,6 +82,7 @@ async def selftest():
             got = (await R._llm_compile([(f"T{i}", text)], 7.5))[f"T{i}"]
             ok = got == R.normalise_rule(want)
             report["translation"].append({"ok": ok, "secs": round(time.monotonic() - t0, 1),
+                                          "model": R.LAST_MODEL["name"],
                                           **({} if ok else {"got": got, "want": R.normalise_rule(want)})})
         except Exception as e:
             report["translation"].append({"ok": False, "error": R.redact(repr(e))[:300]})

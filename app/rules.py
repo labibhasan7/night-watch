@@ -261,12 +261,12 @@ def redact(msg):
     return msg
 
 
-async def _call_llm(user, timeout):
+async def _call_llm(user, timeout, model=None):
     key = api_key()
     provider = provider_name()
     async with httpx.AsyncClient(timeout=timeout) as c:
         if provider == "gemini":
-            model = os.environ.get("LLM_MODEL", "gemini-flash-latest")
+            model = model or "gemini-flash-latest"
             gen = {"temperature": 0, "responseMimeType": "application/json"}
             budget = os.environ.get("LLM_THINKING_BUDGET")
             if budget is not None:
@@ -283,7 +283,7 @@ async def _call_llm(user, timeout):
         if provider == "anthropic":
             r = await c.post("https://api.anthropic.com/v1/messages",
                              headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-                             json={"model": os.environ.get("LLM_MODEL", "claude-haiku-4-5"),
+                             json={"model": model or "claude-haiku-4-5",
                                    "max_tokens": 4000, "temperature": 0, "system": SYSTEM,
                                    "messages": [{"role": "user", "content": user}]})
             r.raise_for_status()
@@ -292,7 +292,7 @@ async def _call_llm(user, timeout):
         base = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
         r = await c.post(f"{base}/chat/completions",
                          headers={"Authorization": f"Bearer {key}"},
-                         json={"model": os.environ.get("LLM_MODEL", "gpt-4.1-mini"),
+                         json={"model": model or "gpt-4.1-mini",
                                "temperature": 0, "response_format": {"type": "json_object"},
                                "messages": [{"role": "system", "content": SYSTEM},
                                             {"role": "user", "content": user}]})
@@ -308,26 +308,41 @@ def _parse_json(s):
     return json.loads(s[i:j + 1])
 
 
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.0-flash"]
+LAST_MODEL = {"name": None}
+
+
+def _models():
+    env = [m.strip() for m in os.environ.get("LLM_MODEL", "").split(",") if m.strip()]
+    if env:
+        return env
+    return GEMINI_MODELS if provider_name() == "gemini" else [None]
+
+
 async def _llm_compile(items, budget_s):
-    """items: list of (id, text). Returns {id: normalised rule}."""
+    """items: list of (id, text). Returns {id: normalised rule}.
+    Tries each model in turn on overload/timeouts, within the time budget."""
     user = "Compile these rules:\n" + json.dumps(
         [{"id": i, "text": t} for i, t in items], ensure_ascii=False, indent=1)
     deadline = time.monotonic() + budget_s
+    models = _models()
     last = None
-    for _ in range(2):
+    for attempt in range(max(2, len(models))):
+        model = models[attempt % len(models)]
         left = deadline - time.monotonic()
-        if left < 1.0:
+        if left < 0.8:
             break
         try:
-            out = _parse_json(await _call_llm(user, left))
+            out = _parse_json(await _call_llm(user, left, model))
             got = {r["id"]: normalise_rule(r) for r in out["rules"]}
             if all(i in got for i, _ in items):
+                LAST_MODEL["name"] = model
                 return got
             last = "missing ids"
-        except Exception as e:  # network, JSON, shape
+        except Exception as e:  # network, overload, JSON, shape
             last = e
-            log.warning("LLM compile attempt failed: %r", e)
-    raise CompileError(str(last))
+            log.warning("LLM compile with %s failed: %s", model, redact(repr(e))[:300])
+    raise CompileError(redact(str(last)))
 
 
 INFLIGHT = {}   # text key -> Future, so many nights starting at once share one LLM call
