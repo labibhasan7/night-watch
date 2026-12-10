@@ -317,8 +317,11 @@ def _parse_json(s):
     return json.loads(s[i:j + 1])
 
 
-GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-2.0-flash"]
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-flash-lite-latest",
+                 "gemini-2.5-flash-lite"]
 LAST_MODEL = {"name": None}
+DEAD_MODELS = set()     # 404 for this key: never try again
+MODEL_DIAG = {}         # model -> last outcome, shown on /selftest
 
 
 def _models():
@@ -335,10 +338,12 @@ async def _llm_compile(items, budget_s):
         [{"id": i, "text": t} for i, t in items], ensure_ascii=False, indent=1)
     deadline = time.monotonic() + budget_s
     want, got = {i for i, _ in items}, {}
-    models = _models()
     last = None
-    for attempt in range(max(2, len(models))):
+    attempt = 0
+    while True:
+        models = [m for m in _models() if m not in DEAD_MODELS] or _models()
         model = models[attempt % len(models)]
+        attempt += 1
         left = deadline - time.monotonic()
         if left < 0.8:
             break
@@ -351,6 +356,7 @@ async def _llm_compile(items, budget_s):
                 except Exception as e:
                     log.warning("rule %s unusable: %r", r.get("id"), e)
             LAST_MODEL["name"] = model
+            MODEL_DIAG[model] = "ok"
             if all(i in got for i, _ in items):
                 return got
             last = "missing ids"
@@ -358,6 +364,12 @@ async def _llm_compile(items, budget_s):
                 [{"id": i, "text": t} for i, t in items if i not in got], ensure_ascii=False, indent=1)
         except Exception as e:  # network, overload, JSON, shape
             last = e
+            code = getattr(getattr(e, "response", None), "status_code", None)
+            MODEL_DIAG[model] = f"{code or type(e).__name__}"
+            if code == 404:
+                DEAD_MODELS.add(model)
+            if attempt >= len(models):
+                await asyncio.sleep(min(0.3, max(0.0, deadline - time.monotonic() - 0.8)))
             log.warning("LLM compile with %s failed: %s", model, redact(repr(e))[:300])
     if got:
         return got          # partial: caller treats the rest as never-matching

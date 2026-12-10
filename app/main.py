@@ -106,6 +106,7 @@ async def selftest():
             bad.append({"seq": ev["seq"], "diffs": diffs, "got": body})
     NIGHTS.pop(sid, None)
     report["night0"] = "ALL MATCH" if not bad else bad
+    report["models"] = dict(R.MODEL_DIAG)
     report["ALL_GOOD"] = all(t["ok"] for t in report["translation"]) and not bad
     _LAST_SELFTEST = (time.monotonic(), report)
     return report
