@@ -223,6 +223,15 @@ Hard rules:
    account" -> freeze true, otherwise false. "don't check any further rules" -> stop true; "keep
    checking the rest" -> stop false.
 6. "Both ... and ..." / "all of these" -> all; "either ... or ..." / "any one of these" -> any.
+7. {"not": ...} ONLY for "it is not the case that ...". "is not equal to" is neq, "is none of" is
+   not_in - never rewrite them as not(eq)/not(in): they differ when the fact is missing.
+8. Keep empty things exactly, never drop them: "one of an empty list of values, which is never true"
+   -> {"fact": F, "op": "in", "value": []}; "none of an empty list" -> not_in with []; "all of an empty
+   list of conditions, which is always true" -> {"all": []}; "any of an empty list ..." -> {"any": []}.
+9. Never pick the "nearest" keyword. If no keyword matches every detail (e.g. a window the table does
+   not list for that feature, a different key, different event kinds), write "fact": "UNDEFINED".
+   "Outgoing payments" always means the four kinds together (transfers, MFS cash-outs, card payments,
+   bill payments).
 
 Answer with JSON only: {"rules": [compiled rule, ...]} in the same order and with the same ids as given.
 
@@ -325,6 +334,7 @@ async def _llm_compile(items, budget_s):
     user = "Compile these rules:\n" + json.dumps(
         [{"id": i, "text": t} for i, t in items], ensure_ascii=False, indent=1)
     deadline = time.monotonic() + budget_s
+    want, got = {i for i, _ in items}, {}
     models = _models()
     last = None
     for attempt in range(max(2, len(models))):
@@ -333,18 +343,29 @@ async def _llm_compile(items, budget_s):
         if left < 0.8:
             break
         try:
-            out = _parse_json(await _call_llm(user, left, model))
-            got = {r["id"]: normalise_rule(r) for r in out["rules"]}
+            out = _parse_json(await asyncio.wait_for(_call_llm(user, left, model), left))
+            for r in out.get("rules", []):
+                try:
+                    if r.get("id") in want and r["id"] not in got:
+                        got[r["id"]] = normalise_rule(r)
+                except Exception as e:
+                    log.warning("rule %s unusable: %r", r.get("id"), e)
+            LAST_MODEL["name"] = model
             if all(i in got for i, _ in items):
-                LAST_MODEL["name"] = model
                 return got
             last = "missing ids"
+            user = "Compile these rules:\n" + json.dumps(
+                [{"id": i, "text": t} for i, t in items if i not in got], ensure_ascii=False, indent=1)
         except Exception as e:  # network, overload, JSON, shape
             last = e
             log.warning("LLM compile with %s failed: %s", model, redact(repr(e))[:300])
+    if got:
+        return got          # partial: caller treats the rest as never-matching
     raise CompileError(redact(str(last)))
 
 
+NEVER = {"when": {"any": []}, "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+         "stop": False}
 INFLIGHT = {}   # text key -> Future, so many nights starting at once share one LLM call
 
 
@@ -360,27 +381,39 @@ async def compile_ruleset(raw, budget_s=6.8):
             waits.append(INFLIGHT[k])
         elif all(_key(t) != k for _, t in todo):
             todo.append((r["id"], r["text"]))
+    failed = set()
     if todo:
         loop = asyncio.get_running_loop()
         futs = {_key(t): loop.create_future() for _, t in todo}
         INFLIGHT.update(futs)
         try:
-            got = await _llm_compile(todo, budget_s)
+            try:
+                got = await _llm_compile(todo, budget_s)
+            except CompileError as e:
+                log.warning("whole compile failed: %s", e)
+                got = {}
             for rid, text in todo:
-                CACHE[_key(text)] = got[rid]
+                if rid in got:
+                    CACHE[_key(text)] = got[rid]
+                    log.info("compiled %s: %s", rid, json.dumps(got[rid], ensure_ascii=False))
+                else:
+                    failed.add(_key(text))
                 futs[_key(text)].set_result(True)
-                log.info("compiled %s: %s", rid, json.dumps(got[rid], ensure_ascii=False))
-        except Exception as e:
-            for f in futs.values():
-                if not f.done():
-                    f.set_exception(CompileError(str(e)))
-                f.exception() if f.done() and not f.cancelled() else None
-            raise CompileError(str(e))
         finally:
             for k in futs:
                 INFLIGHT.pop(k, None)
     for w in waits:
-        await asyncio.wait_for(asyncio.shield(w), budget_s)
-    compiled = [dict(CACHE[_key(r["text"])], id=r["id"], priority=r["priority"]) for r in enabled]
+        try:
+            await asyncio.wait_for(asyncio.shield(w), budget_s)
+        except Exception:
+            pass
+    compiled = []
+    for r in enabled:
+        k = _key(r["text"])
+        if k in CACHE:
+            compiled.append(dict(CACHE[k], id=r["id"], priority=r["priority"]))
+        else:   # could not translate: answer ACK, this rule simply never matches
+            log.warning("rule %s left untranslated; it will never match", r["id"])
+            compiled.append(dict(NEVER, id=r["id"], priority=r["priority"]))
     compiled.sort(key=lambda r: (r["priority"], r["id"]))
     return Ruleset(raw, compiled)

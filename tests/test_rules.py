@@ -196,12 +196,41 @@ async def test_llm_path_dedupes_and_parses(monkeypatch):
     assert len(calls) == 1 and r1.rules[0]["then"]["decision"] == "HOLD"
 
 
-async def test_llm_failure_is_compile_error(monkeypatch):
+async def test_llm_failure_gives_never_matching_rule(monkeypatch):
     async def bad(user, timeout, model=None):
         return "not json"
     monkeypatch.setattr(rules, "_call_llm", bad)
-    with pytest.raises(rules.CompileError):
-        await rules.compile_ruleset(ruleset(("Q", 1, True, "another unseen text")))
+    rs = await rules.compile_ruleset(ruleset(("Q", 1, True, "another unseen text")), budget_s=1.5)
+    assert rs.rules[0]["when"] == {"any": []}
+    assert rules._key("another unseen text") not in rules.CACHE     # retried next time
+
+
+async def test_partial_compile_keeps_good_rules(monkeypatch):
+    out = {"rules": [
+        {"id": "G", "when": {"fact": "event.amount", "op": "gte", "value": 1},
+         "then": {"decision": "DECLINE", "reason": "CARD_TESTING"}, "stop": False},
+        {"id": "B", "when": {"fact": "x", "op": "nonsense_op", "value": 1},
+         "then": {"decision": "HOLD", "reason": "NONE"}, "stop": False}]}
+
+    async def half(user, timeout, model=None):
+        return json.dumps(out)
+    monkeypatch.setattr(rules, "_call_llm", half)
+    rs = await rules.compile_ruleset(ruleset(("G", 1, True, "good unseen"), ("B", 2, True, "bad unseen")),
+                                     budget_s=1.5)
+    by = {r["id"]: r for r in rs.rules}
+    assert by["G"]["then"]["decision"] == "DECLINE" and by["B"]["when"] == {"any": []}
+
+
+async def test_hard_timeout_on_hung_llm(monkeypatch):
+    import asyncio as a
+    import time as tm
+
+    async def hang(user, timeout, model=None):
+        await a.sleep(30)
+    monkeypatch.setattr(rules, "_call_llm", hang)
+    t0 = tm.monotonic()
+    await rules.compile_ruleset(ruleset(("H", 1, True, "hang unseen")), budget_s=1.0)
+    assert tm.monotonic() - t0 < 2.0
 
 
 async def test_model_fallback_on_overload(monkeypatch):

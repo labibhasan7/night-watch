@@ -18,6 +18,7 @@ from .validation import MONEY_IN, MONEY_OUT
 
 log = logging.getLogger("nightwatch")
 
+_TASKS = set()   # keep strong refs to background compile tasks
 ACK = {"decision": "ACK", "reason_codes": ["NONE"], "matched_rules": [], "actions": []}
 
 
@@ -72,7 +73,9 @@ class Night:
         self.pending[s] = entry
         if ev["type"] in ("SESSION_START", "RULES_UPDATE"):
             raw = ev["config"]["rules"] if ev["type"] == "SESSION_START" else ev["rules"]
-            asyncio.create_task(self._compile_async(entry, raw))
+            t = asyncio.create_task(self._compile_async(entry, raw))
+            _TASKS.add(t)
+            t.add_done_callback(_TASKS.discard)
         else:
             entry["ready"].set()
         self._pump()

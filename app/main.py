@@ -67,14 +67,20 @@ async def _startup():
     asyncio.create_task(_evict_loop())
 
 
+_LAST_SELFTEST = None
+
+
 @app.get("/selftest")
 async def selftest():
     """Phone-friendly check: (1) can the LLM translate the Night 0 rules exactly?
     (2) does the full pipeline reproduce Night 0? Open it in a browser."""
     import pathlib, uuid
     from . import rules as R
+    global _LAST_SELFTEST
+    if _LAST_SELFTEST and time.monotonic() - _LAST_SELFTEST[0] < 120:
+        return {**_LAST_SELFTEST[1], "cached": True}
     report = {"llm_key_set": bool(R.api_key()), "provider": R.provider_name(),
-              "key_looks_like": (R.api_key()[:3] + "...") if R.api_key() else None, "translation": [], "night0": None}
+ "translation": [], "night0": None}
     seed = json.loads((pathlib.Path(R.__file__).parent / "seed_rules.json").read_text())
     for i, (text, want) in enumerate(seed.items()):
         t0 = time.monotonic()
@@ -101,4 +107,5 @@ async def selftest():
     NIGHTS.pop(sid, None)
     report["night0"] = "ALL MATCH" if not bad else bad
     report["ALL_GOOD"] = all(t["ok"] for t in report["translation"]) and not bad
+    _LAST_SELFTEST = (time.monotonic(), report)
     return report
