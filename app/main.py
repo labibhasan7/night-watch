@@ -83,7 +83,7 @@ async def selftest():
             report["translation"].append({"ok": ok, "secs": round(time.monotonic() - t0, 1),
                                           **({} if ok else {"got": got, "want": R.normalise_rule(want)})})
         except Exception as e:
-            report["translation"].append({"ok": False, "error": repr(e)[:300]})
+            report["translation"].append({"ok": False, "error": R.redact(repr(e))[:300]})
     # Night 0 through the real pipeline, fresh session id
     night = json.loads((pathlib.Path(__file__).parents[1] / "tests/data/Night_Watch_Night_0.json").read_text())
     sid = "SELFTEST-" + uuid.uuid4().hex[:6]

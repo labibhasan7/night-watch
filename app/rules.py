@@ -230,9 +230,27 @@ Answer with JSON only: {"rules": [compiled rule, ...]} in the same order and wit
 """ + SPEC
 
 
+def api_key():
+    """Accepts a bare key, or tolerates a pasted curl command / header line."""
+    import re
+    v = os.environ.get("LLM_API_KEY", "")
+    m = re.search(r"(?i)(?:x-goog-api-key|x-api-key|authorization)\s*:\s*(?:bearer\s+)?([^\s'\"]+)", v)
+    if m:
+        v = m.group(1)
+    return v.strip().strip("'\"").strip()
+
+
+def redact(msg):
+    k = api_key()
+    msg = str(msg)
+    if k:
+        msg = msg.replace(k, "***")
+    return msg
+
+
 async def _call_llm(user, timeout):
-    provider = os.environ.get("LLM_PROVIDER", "gemini").lower()
-    key = os.environ.get("LLM_API_KEY", "")
+    provider = os.environ.get("LLM_PROVIDER", "gemini").lower().strip()
+    key = api_key()
     async with httpx.AsyncClient(timeout=timeout) as c:
         if provider == "gemini":
             model = os.environ.get("LLM_MODEL", "gemini-flash-latest")
