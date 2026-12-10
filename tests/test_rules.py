@@ -184,7 +184,7 @@ async def test_llm_path_dedupes_and_parses(monkeypatch):
     out = {"rules": [{"id": "Q1", "when": {"fact": "event.amount", "op": "gt", "value": 5},
                       "then": {"decision": "HOLD", "reason": "MULE_ACTIVITY"}, "stop": False}]}
 
-    async def fake_llm(user, timeout):
+    async def fake_llm(user, timeout, model=None):
         calls.append(user)
         import asyncio as a
         await a.sleep(0.05)
@@ -197,7 +197,7 @@ async def test_llm_path_dedupes_and_parses(monkeypatch):
 
 
 async def test_llm_failure_is_compile_error(monkeypatch):
-    async def bad(user, timeout):
+    async def bad(user, timeout, model=None):
         return "not json"
     monkeypatch.setattr(rules, "_call_llm", bad)
     with pytest.raises(rules.CompileError):
