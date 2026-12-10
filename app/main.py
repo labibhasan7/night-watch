@@ -73,7 +73,8 @@ async def selftest():
     (2) does the full pipeline reproduce Night 0? Open it in a browser."""
     import pathlib, uuid
     from . import rules as R
-    report = {"llm_key_set": bool(os.environ.get("LLM_API_KEY")), "translation": [], "night0": None}
+    report = {"llm_key_set": bool(R.api_key()), "provider": R.provider_name(),
+              "key_looks_like": (R.api_key()[:3] + "...") if R.api_key() else None, "translation": [], "night0": None}
     seed = json.loads((pathlib.Path(R.__file__).parent / "seed_rules.json").read_text())
     for i, (text, want) in enumerate(seed.items()):
         t0 = time.monotonic()

@@ -240,6 +240,19 @@ def api_key():
     return v.strip().strip("'\"").strip()
 
 
+def provider_name():
+    p = os.environ.get("LLM_PROVIDER", "").lower().strip().strip("'\"")
+    for name in ("gemini", "anthropic", "openai"):
+        if name in p:
+            return name
+    k = api_key()
+    if k.startswith(("AIza", "AQ.")):
+        return "gemini"
+    if k.startswith("sk-ant"):
+        return "anthropic"
+    return "openai" if k.startswith("sk-") or os.environ.get("LLM_BASE_URL") else "gemini"
+
+
 def redact(msg):
     k = api_key()
     msg = str(msg)
@@ -249,8 +262,8 @@ def redact(msg):
 
 
 async def _call_llm(user, timeout):
-    provider = os.environ.get("LLM_PROVIDER", "gemini").lower().strip()
     key = api_key()
+    provider = provider_name()
     async with httpx.AsyncClient(timeout=timeout) as c:
         if provider == "gemini":
             model = os.environ.get("LLM_MODEL", "gemini-flash-latest")
